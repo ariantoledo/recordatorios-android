@@ -4,26 +4,63 @@ import com.teclab.recordatorios.model.Recordatorio
 import kotlinx.coroutines.flow.Flow
 
 /**
- * Contrato de acceso a los recordatorios. Los ViewModels dependen de esta interfaz y no de
- * una lista concreta: cuando se incorpore persistencia local solo habrá que proporcionar
- * otra implementación, sin modificar pantallas ni componentes.
+ * Contrato que usan los ViewModels. La interfaz trabaja siempre con datos locales (Room);
+ * la conectividad y los DTO quedan ocultos detrás de esta interfaz.
  */
 interface RecordatoriosRepository {
 
-    /** Emite la lista actual y vuelve a emitir cada vez que cambia. Puede fallar con una excepción. */
+    /** Listado local, con las preferencias (filtro, orden, completados) ya aplicadas. */
     fun observarRecordatorios(): Flow<List<Recordatorio>>
 
-    /** Devuelve el recordatorio con ese identificador o null si no existe. */
-    suspend fun obtenerRecordatorio(id: Int): Recordatorio?
+    /** Emite el recordatorio y sus cambios; null si no existe o fue eliminado. */
+    fun observarRecordatorio(id: Int): Flow<Recordatorio?>
 
-    /** Guarda un recordatorio nuevo y devuelve la versión guardada (con su identificador). */
+    /** Guarda primero en Room (queda pendiente de sincronizar) y devuelve el registro guardado. */
     suspend fun guardarRecordatorio(recordatorio: Recordatorio): Recordatorio
+
+    suspend fun actualizarRecordatorio(recordatorio: Recordatorio)
+
+    suspend fun eliminarRecordatorio(id: Int)
+
+    fun observarEstadoSincronizacion(): Flow<EstadoSincronizacion>
+
+    /**
+     * Intenta sincronizar con el servicio. Si ya hay una sincronización en curso devuelve
+     * OmitidaEnCurso sin iniciar otra, de modo que varios eventos simultáneos no duplican operaciones.
+     */
+    suspend fun sincronizar(reintentarErrores: Boolean = false): ResultadoSincronizacion
 }
 
-/** Mecanismo de simulación para comprobar todos los estados sin base de datos ni servicio remoto. */
+/** Mecanismo de simulación para comprobar los estados de la pantalla de listado. */
 interface ControlSimulacion {
-    fun usarDatosDeEjemplo()
-    fun usarListaVacia()
+    /** Carga los recordatorios de ejemplo en Room (sin duplicarlos si ya están). */
+    suspend fun usarDatosDeEjemplo()
+
+    /** Elimina todos los recordatorios para mostrar el estado vacío. */
+    suspend fun usarListaVacia()
+
+    /** La próxima lectura del listado falla una vez (error de almacenamiento simulado). */
     fun fallarProximaCarga()
+
+    /** El próximo guardado falla una vez (error de almacenamiento simulado). */
     fun fallarProximoGuardado()
 }
+
+enum class MotivoFallo {
+    SIN_CONEXION, TIMEOUT, ERROR_SERVIDOR, SOLICITUD_INVALIDA, RESPUESTA_INVALIDA
+}
+
+sealed interface ResultadoSincronizacion {
+    data class Exitosa(val enviados: Int, val recibidos: Int) : ResultadoSincronizacion
+    data object OmitidaEnCurso : ResultadoSincronizacion
+    data class Fallida(val motivo: MotivoFallo) : ResultadoSincronizacion
+}
+
+/** Estado de la sincronización que muestra la interfaz. */
+data class EstadoSincronizacion(
+    val enCurso: Boolean = false,
+    val pendientes: Int = 0,
+    val conError: Int = 0,
+    val ultimoResultado: ResultadoSincronizacion? = null,
+    val ultimaSincronizacionMs: Long? = null
+)

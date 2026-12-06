@@ -11,12 +11,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.teclab.recordatorios.data.etiquetasPorCategoria
 import com.teclab.recordatorios.model.EstadoRecordatorio
+import com.teclab.recordatorios.model.EstadoSync
 import com.teclab.recordatorios.model.EtiquetaCategoria
 import com.teclab.recordatorios.model.Prioridad
 import com.teclab.recordatorios.model.Recordatorio
@@ -52,11 +54,22 @@ fun TarjetaRecordatorio(
                     color = colorDePrioridad(recordatorio.prioridad)
                 )
             }
-            Text(
-                text = textoDeEstado(recordatorio.estado),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = textoDeEstado(recordatorio.estado),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                Insignia(
+                    texto = recordatorio.sync.etiqueta,
+                    color = colorDeSincronizacion(recordatorio.sync)
+                )
+            }
         }
     }
 }
@@ -89,6 +102,12 @@ fun colorDePrioridad(prioridad: Prioridad): Color = when (prioridad) {
     Prioridad.Alta -> Color(0xFFC62828)
     Prioridad.Media -> Color(0xFFEF6C00)
     Prioridad.Baja -> Color(0xFF2E7D32)
+}
+
+fun colorDeSincronizacion(sync: EstadoSync): Color = when (sync) {
+    EstadoSync.Sincronizado -> Color(0xFF2E7D32)
+    EstadoSync.Pendiente -> Color(0xFFEF6C00)
+    EstadoSync.Error -> Color(0xFFC62828)
 }
 
 fun textoDeEstado(estado: EstadoRecordatorio): String = when (estado) {

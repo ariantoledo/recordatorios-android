@@ -12,22 +12,31 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.teclab.recordatorios.data.recordatoriosSimulados
+import com.teclab.recordatorios.model.EstadoRecordatorio
 import com.teclab.recordatorios.model.Recordatorio
 import com.teclab.recordatorios.ui.components.Insignia
 import com.teclab.recordatorios.ui.components.InsigniaCategoria
@@ -47,8 +56,26 @@ fun PantallaDetalle(
     uiState: DetalleUiState,
     onVolver: () -> Unit,
     onReintentar: () -> Unit,
+    onAlternarCompletado: () -> Unit,
+    onEliminar: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var confirmarEliminacion by rememberSaveable { mutableStateOf(false) }
+
+    if (confirmarEliminacion) {
+        AlertDialog(
+            onDismissRequest = { confirmarEliminacion = false },
+            title = { Text("Eliminar recordatorio") },
+            text = { Text("Se eliminará de este dispositivo y del servicio cuando haya conexión.") },
+            confirmButton = {
+                TextButton(onClick = { confirmarEliminacion = false; onEliminar() }) { Text("Eliminar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmarEliminacion = false }) { Text("Cancelar") }
+            }
+        )
+    }
+
     Scaffold(
         modifier = modifier,
         topBar = {
@@ -81,6 +108,8 @@ fun PantallaDetalle(
                 modifier = Modifier.padding(innerPadding)
             )
 
+            is DetalleUiState.Eliminado -> Box(modifier = Modifier.fillMaxSize().padding(innerPadding))
+
             is DetalleUiState.Error -> PantallaError(
                 mensaje = uiState.mensaje,
                 onReintentar = onReintentar,
@@ -95,6 +124,8 @@ fun PantallaDetalle(
             ) {
                 ContenidoDetalle(
                     recordatorio = uiState.recordatorio,
+                    onAlternarCompletado = onAlternarCompletado,
+                    onEliminar = { confirmarEliminacion = true },
                     modifier = Modifier
                         .widthIn(max = 640.dp)
                         .fillMaxWidth()
@@ -107,7 +138,12 @@ fun PantallaDetalle(
 }
 
 @Composable
-private fun ContenidoDetalle(recordatorio: Recordatorio, modifier: Modifier = Modifier) {
+private fun ContenidoDetalle(
+    recordatorio: Recordatorio,
+    onAlternarCompletado: () -> Unit,
+    onEliminar: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     Card(modifier = modifier) {
         Column(
             modifier = Modifier.padding(20.dp),
@@ -132,7 +168,17 @@ private fun ContenidoDetalle(recordatorio: Recordatorio, modifier: Modifier = Mo
                 recordatorio.fechaLimite?.format(formatoFecha) ?: "Sin fecha límite"
             )
             DatoDetalle("Ubicación", recordatorio.ubicacion?.nombre ?: "Sin ubicación")
+            DatoDetalle("Sincronización", recordatorio.sync.etiqueta)
             DatoDetalle("Identificador", recordatorio.id.toString())
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = onAlternarCompletado) {
+                    Text(
+                        if (recordatorio.estado is EstadoRecordatorio.Completado) "Marcar pendiente"
+                        else "Marcar completado"
+                    )
+                }
+                OutlinedButton(onClick = onEliminar) { Text("Eliminar") }
+            }
         }
     }
 }
@@ -156,7 +202,9 @@ private fun VistaPreviaDetalle() {
         PantallaDetalle(
             uiState = DetalleUiState.Encontrado(recordatoriosSimulados().first()),
             onVolver = {},
-            onReintentar = {}
+            onReintentar = {},
+            onAlternarCompletado = {},
+            onEliminar = {}
         )
     }
 }

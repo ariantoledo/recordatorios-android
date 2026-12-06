@@ -39,6 +39,13 @@ sealed interface EstadoRecordatorio {
     }
 }
 
+/** Situación de un recordatorio respecto del servicio remoto. */
+enum class EstadoSync(val etiqueta: String) {
+    Sincronizado("Sincronizado"),
+    Pendiente("Pendiente de sincronizar"),
+    Error("Error de sincronización")
+}
+
 /**
  * Recordatorio inmutable (todo val). Para "modificarlo" se usa copy().
  * Los atributos opcionales (descripción, fecha límite y ubicación) son nullables.
@@ -51,5 +58,6 @@ data class Recordatorio(
     val estado: EstadoRecordatorio = EstadoRecordatorio.Pendiente,
     val descripcion: String? = null,
     val fechaLimite: LocalDate? = null,
-    val ubicacion: Ubicacion? = null
+    val ubicacion: Ubicacion? = null,
+    val sync: EstadoSync = EstadoSync.Sincronizado
 )

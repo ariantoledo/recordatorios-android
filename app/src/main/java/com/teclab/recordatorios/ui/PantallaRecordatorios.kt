@@ -2,6 +2,7 @@ package com.teclab.recordatorios.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -11,6 +12,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -31,7 +34,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.teclab.recordatorios.data.EstadoSincronizacion
 import com.teclab.recordatorios.data.recordatoriosSimulados
+import com.teclab.recordatorios.ui.components.BannerSincronizacion
 import com.teclab.recordatorios.ui.components.PantallaCargando
 import com.teclab.recordatorios.ui.components.PantallaError
 import com.teclab.recordatorios.ui.components.PantallaVacia
@@ -47,9 +52,12 @@ import com.teclab.recordatorios.ui.viewmodel.ListaUiState
 @Composable
 fun PantallaListado(
     uiState: ListaUiState,
+    estadoSync: EstadoSincronizacion,
     onCrearRecordatorio: () -> Unit,
     onRecordatorioClick: (Int) -> Unit,
     onReintentar: () -> Unit,
+    onSincronizar: () -> Unit,
+    onAbrirAjustes: () -> Unit,
     onSimularDatos: () -> Unit,
     onSimularVacio: () -> Unit,
     onSimularErrorCarga: () -> Unit,
@@ -69,6 +77,12 @@ fun PantallaListado(
                     actionIconContentColor = MaterialTheme.colorScheme.onPrimaryContainer
                 ),
                 actions = {
+                    IconButton(onClick = onSincronizar) {
+                        Icon(Icons.Default.Refresh, contentDescription = "Sincronizar ahora")
+                    }
+                    IconButton(onClick = onAbrirAjustes) {
+                        Icon(Icons.Default.Settings, contentDescription = "Ajustes")
+                    }
                     Box {
                         IconButton(onClick = { menuAbierto = true }) {
                             Icon(Icons.Default.MoreVert, contentDescription = "Simulación de estados")
@@ -104,43 +118,43 @@ fun PantallaListado(
             }
         }
     ) { innerPadding ->
-        // when exhaustivo: es imposible mostrar a la vez carga, contenido y error.
-        when (uiState) {
-            is ListaUiState.Cargando -> PantallaCargando(
-                modifier = Modifier.padding(innerPadding),
-                mensaje = "Cargando recordatorios…"
-            )
+        Column(modifier = Modifier.padding(innerPadding)) {
+            BannerSincronizacion(estado = estadoSync)
+            Box(modifier = Modifier.weight(1f)) {
+                // when exhaustivo: es imposible mostrar a la vez carga, contenido y error.
+                when (uiState) {
+                    is ListaUiState.Cargando -> PantallaCargando(
+                        mensaje = "Cargando recordatorios…"
+                    )
 
-            is ListaUiState.Vacio -> PantallaVacia(
-                titulo = "Todavía no hay recordatorios",
-                descripcion = "Creá el primero para empezar a organizar tus tareas.",
-                textoAccion = "Crear recordatorio",
-                onAccion = onCrearRecordatorio,
-                modifier = Modifier.padding(innerPadding)
-            )
+                    is ListaUiState.Vacio -> PantallaVacia(
+                        titulo = "Todavía no hay recordatorios",
+                        descripcion = "Creá el primero para empezar a organizar tus tareas.",
+                        textoAccion = "Crear recordatorio",
+                        onAccion = onCrearRecordatorio
+                    )
 
-            is ListaUiState.Error -> PantallaError(
-                mensaje = uiState.mensaje,
-                onReintentar = onReintentar,
-                modifier = Modifier.padding(innerPadding)
-            )
+                    is ListaUiState.Error -> PantallaError(
+                        mensaje = uiState.mensaje,
+                        onReintentar = onReintentar
+                    )
 
-            is ListaUiState.ConDatos -> Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
-                contentAlignment = Alignment.TopCenter
-            ) {
-                LazyColumn(
-                    modifier = Modifier.widthIn(max = 720.dp),
-                    contentPadding = PaddingValues(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 96.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    items(uiState.recordatorios, key = { it.id }) { recordatorio ->
-                        TarjetaRecordatorio(
-                            recordatorio = recordatorio,
-                            onClick = { onRecordatorioClick(recordatorio.id) }
-                        )
+                    is ListaUiState.ConDatos -> Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.TopCenter
+                    ) {
+                        LazyColumn(
+                            modifier = Modifier.widthIn(max = 720.dp),
+                            contentPadding = PaddingValues(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 96.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            items(uiState.recordatorios, key = { it.id }) { recordatorio ->
+                                TarjetaRecordatorio(
+                                    recordatorio = recordatorio,
+                                    onClick = { onRecordatorioClick(recordatorio.id) }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -154,9 +168,12 @@ private fun VistaPreviaListado() {
     RecordatoriosTheme(dynamicColor = false) {
         PantallaListado(
             uiState = ListaUiState.ConDatos(recordatoriosSimulados()),
+            estadoSync = EstadoSincronizacion(),
             onCrearRecordatorio = {},
             onRecordatorioClick = {},
             onReintentar = {},
+            onSincronizar = {},
+            onAbrirAjustes = {},
             onSimularDatos = {},
             onSimularVacio = {},
             onSimularErrorCarga = {},

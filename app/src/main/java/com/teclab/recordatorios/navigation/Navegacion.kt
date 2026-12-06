@@ -15,10 +15,15 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.teclab.recordatorios.data.ControlSimulacion
 import com.teclab.recordatorios.data.RecordatoriosRepository
+import com.teclab.recordatorios.data.prefs.PreferenciasRepository
+import com.teclab.recordatorios.data.remote.ControlRed
+import com.teclab.recordatorios.ui.PantallaAjustes
 import com.teclab.recordatorios.ui.PantallaCrear
 import com.teclab.recordatorios.ui.PantallaDetalle
 import com.teclab.recordatorios.ui.PantallaListado
+import com.teclab.recordatorios.ui.viewmodel.AjustesViewModel
 import com.teclab.recordatorios.ui.viewmodel.CrearViewModel
+import com.teclab.recordatorios.ui.viewmodel.DetalleUiState
 import com.teclab.recordatorios.ui.viewmodel.DetalleViewModel
 import com.teclab.recordatorios.ui.viewmodel.ListaViewModel
 import kotlinx.serialization.Serializable
@@ -37,6 +42,10 @@ object CrearRoute
 @Serializable
 data class DetalleRoute(val id: Int)
 
+/** Preferencias (DataStore) y controles de sincronización, sin argumentos. */
+@Serializable
+object AjustesRoute
+
 /**
  * Grafo de navegación. Es el único lugar que conoce el NavController: las pantallas
  * comunican sus acciones mediante lambdas y no saben a dónde se navega.
@@ -45,6 +54,8 @@ data class DetalleRoute(val id: Int)
 fun AppNavHost(
     repositorio: RecordatoriosRepository,
     simulador: ControlSimulacion,
+    preferencias: PreferenciasRepository,
+    controlRed: ControlRed?,
     modifier: Modifier = Modifier,
     navController: NavHostController = rememberNavController()
 ) {
@@ -60,12 +71,16 @@ fun AppNavHost(
                 }
             )
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+            val estadoSync by viewModel.estadoSync.collectAsStateWithLifecycle()
 
             PantallaListado(
                 uiState = uiState,
+                estadoSync = estadoSync,
                 onCrearRecordatorio = { navController.navigate(CrearRoute) },
                 onRecordatorioClick = { id -> navController.navigate(DetalleRoute(id)) },
                 onReintentar = viewModel::onReintentar,
+                onSincronizar = viewModel::onSincronizar,
+                onAbrirAjustes = { navController.navigate(AjustesRoute) },
                 onSimularDatos = viewModel::onSimularDatos,
                 onSimularVacio = viewModel::onSimularVacio,
                 onSimularErrorCarga = viewModel::onSimularErrorCarga,
@@ -107,10 +122,37 @@ fun AppNavHost(
             )
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
+            // Después de eliminar se vuelve al listado que ya está en la pila.
+            LaunchedEffect(uiState) {
+                if (uiState is DetalleUiState.Eliminado) navController.popBackStack()
+            }
+
             PantallaDetalle(
                 uiState = uiState,
                 onVolver = { navController.popBackStack() },
-                onReintentar = viewModel::onReintentar
+                onReintentar = viewModel::onReintentar,
+                onAlternarCompletado = viewModel::onAlternarCompletado,
+                onEliminar = viewModel::onEliminar
+            )
+        }
+
+        composable<AjustesRoute> {
+            val viewModel: AjustesViewModel = viewModel(
+                factory = viewModelFactory {
+                    initializer { AjustesViewModel(preferencias, repositorio, controlRed) }
+                }
+            )
+            val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+
+            PantallaAjustes(
+                uiState = uiState,
+                onVolver = { navController.popBackStack() },
+                onTemaChange = viewModel::onTemaChange,
+                onMostrarCompletadosChange = viewModel::onMostrarCompletadosChange,
+                onOrdenChange = viewModel::onOrdenChange,
+                onFiltroPrioridadChange = viewModel::onFiltroPrioridadChange,
+                onSincronizar = viewModel::onSincronizar,
+                onModoRedChange = viewModel::onModoRedChange
             )
         }
     }

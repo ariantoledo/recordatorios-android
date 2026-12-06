@@ -3,13 +3,19 @@ package com.teclab.recordatorios.ui.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.teclab.recordatorios.data.ControlSimulacion
+import com.teclab.recordatorios.data.EstadoSincronizacion
 import com.teclab.recordatorios.data.RecordatoriosRepository
 import com.teclab.recordatorios.model.Recordatorio
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -29,6 +35,10 @@ class ListaViewModel(
     private val _uiState = MutableStateFlow<ListaUiState>(ListaUiState.Cargando)
     val uiState: StateFlow<ListaUiState> = _uiState.asStateFlow()
 
+    /** Estado de la sincronización (pendientes, errores, resultado) para el banner superior. */
+    val estadoSync: StateFlow<EstadoSincronizacion> = repositorio.observarEstadoSincronizacion()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), EstadoSincronizacion())
+
     private var trabajoCarga: Job? = null
 
     init {
@@ -39,11 +49,20 @@ class ListaViewModel(
         trabajoCarga?.cancel()
         _uiState.update { ListaUiState.Cargando }
         trabajoCarga = viewModelScope.launch {
-            repositorio.observarRecordatorios()
+            // La lista sale siempre de Room; si está vacía mientras se sincroniza por primera vez
+            // se muestra "cargando" en lugar de un vacío que podría ser engañoso.
+            combine(
+                repositorio.observarRecordatorios(),
+                repositorio.observarEstadoSincronizacion().map { it.enCurso }.distinctUntilChanged()
+            ) { lista, sincronizando -> lista to sincronizando }
                 .catch { _uiState.update { ListaUiState.Error(MENSAJE_ERROR_CARGA) } }
-                .collect { lista ->
+                .collect { (lista, sincronizando) ->
                     _uiState.update {
-                        if (lista.isEmpty()) ListaUiState.Vacio else ListaUiState.ConDatos(lista)
+                        when {
+                            lista.isNotEmpty() -> ListaUiState.ConDatos(lista)
+                            sincronizando -> ListaUiState.Cargando
+                            else -> ListaUiState.Vacio
+                        }
                     }
                 }
         }
@@ -53,14 +72,16 @@ class ListaViewModel(
 
     fun onReintentar() = cargar()
 
+    fun onSincronizar() {
+        viewModelScope.launch { repositorio.sincronizar(reintentarErrores = true) }
+    }
+
     fun onSimularDatos() {
-        simulador.usarDatosDeEjemplo()
-        cargar()
+        viewModelScope.launch { simulador.usarDatosDeEjemplo() }
     }
 
     fun onSimularVacio() {
-        simulador.usarListaVacia()
-        cargar()
+        viewModelScope.launch { simulador.usarListaVacia() }
     }
 
     fun onSimularErrorCarga() {
@@ -74,6 +95,6 @@ class ListaViewModel(
 
     private companion object {
         const val MENSAJE_ERROR_CARGA =
-            "No pudimos cargar los recordatorios. Revisá tu conexión e intentá de nuevo."
+            "No pudimos leer los recordatorios guardados en el dispositivo. Intentá de nuevo."
     }
 }
