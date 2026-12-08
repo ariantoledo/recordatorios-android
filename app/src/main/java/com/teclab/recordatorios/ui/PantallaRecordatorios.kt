@@ -62,7 +62,9 @@ fun PantallaListado(
     onSimularVacio: () -> Unit,
     onSimularErrorCarga: () -> Unit,
     onSimularErrorGuardado: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** El menú de simulación existe solo en el flavor dev (herramientas de prueba). */
+    mostrarSimulacion: Boolean = false
 ) {
     var menuAbierto by remember { mutableStateOf(false) }
 
@@ -83,7 +85,7 @@ fun PantallaListado(
                     IconButton(onClick = onAbrirAjustes) {
                         Icon(Icons.Default.Settings, contentDescription = "Ajustes")
                     }
-                    Box {
+                    if (mostrarSimulacion) Box {
                         IconButton(onClick = { menuAbierto = true }) {
                             Icon(Icons.Default.MoreVert, contentDescription = "Simulación de estados")
                         }

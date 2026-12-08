@@ -9,66 +9,67 @@ import com.teclab.recordatorios.data.prefs.OrdenListado
 import com.teclab.recordatorios.data.prefs.PreferenciasRepository
 import com.teclab.recordatorios.data.prefs.PreferenciasUsuario
 import com.teclab.recordatorios.data.prefs.TemaApp
+import com.teclab.recordatorios.data.remote.FuenteRemota
 import com.teclab.recordatorios.data.remote.RecordatorioDto
-import com.teclab.recordatorios.data.remote.RecordatoriosApi
-import com.teclab.recordatorios.data.remote.ServidorSimulado
+import com.teclab.recordatorios.data.remote.ResultadoRemoto
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.ResponseBody.Companion.toResponseBody
-import retrofit2.Response
-import java.io.IOException
 
-/** DAO en memoria que reproduce el comportamiento de las consultas de Room. */
+/** DAO en memoria que reproduce las consultas de Room, siempre acotadas a la cuenta (uid). */
 class DaoFalso : RecordatorioDao {
     private val filas = MutableStateFlow<List<RecordatorioEntity>>(emptyList())
     private var siguienteId = 1
 
     val actuales: List<RecordatorioEntity> get() = filas.value
 
-    private fun visibles(lista: List<RecordatorioEntity>) = lista
-        .filter { it.syncStatus != SyncStatus.PENDING_DELETE }
+    fun deCuenta(uid: String) = filas.value.filter { it.ownerUid == uid }
+
+    private fun visibles(uid: String, lista: List<RecordatorioEntity>) = lista
+        .filter { it.ownerUid == uid && it.syncStatus != SyncStatus.PENDING_DELETE }
         .sortedWith(compareByDescending<RecordatorioEntity> { it.actualizadoEn }.thenByDescending { it.id })
 
-    override fun observarTodos(): Flow<List<RecordatorioEntity>> = filas.map { visibles(it) }
+    override fun observarTodos(uid: String): Flow<List<RecordatorioEntity>> = filas.map { visibles(uid, it) }
 
-    override fun observarFiltrado(ocultarCompletados: Int, prioridad: Int): Flow<List<RecordatorioEntity>> =
-        observarTodos().map { lista ->
+    override fun observarFiltrado(uid: String, ocultarCompletados: Int, prioridad: Int): Flow<List<RecordatorioEntity>> =
+        observarTodos(uid).map { lista ->
             lista.filter {
                 (ocultarCompletados == 0 || it.estado != EstadoDb.COMPLETADO) &&
                     (prioridad == 0 || it.prioridad == prioridad)
             }
         }
 
-    override fun observarPorCategoria(categoriaId: String): Flow<List<RecordatorioEntity>> =
-        observarTodos().map { lista -> lista.filter { it.categoriaId == categoriaId } }
+    override fun observarPorCategoria(uid: String, categoriaId: String): Flow<List<RecordatorioEntity>> =
+        observarTodos(uid).map { lista -> lista.filter { it.categoriaId == categoriaId } }
 
-    override fun observarPorId(id: Int): Flow<RecordatorioEntity?> =
-        filas.map { lista -> lista.firstOrNull { it.id == id && it.syncStatus != SyncStatus.PENDING_DELETE } }
+    override fun observarPorId(uid: String, id: Int): Flow<RecordatorioEntity?> =
+        filas.map { lista ->
+            lista.firstOrNull { it.id == id && it.ownerUid == uid && it.syncStatus != SyncStatus.PENDING_DELETE }
+        }
 
-    override fun contarPendientes(): Flow<Int> = filas.map { lista ->
-        lista.count { it.syncStatus == SyncStatus.PENDING || it.syncStatus == SyncStatus.PENDING_DELETE }
-    }
+    private fun esPendiente(it: RecordatorioEntity) =
+        it.syncStatus == SyncStatus.PENDING || it.syncStatus == SyncStatus.PENDING_DELETE
 
-    override fun contarConError(): Flow<Int> = filas.map { lista -> lista.count { it.syncStatus == SyncStatus.ERROR } }
+    override fun contarPendientes(uid: String): Flow<Int> =
+        filas.map { lista -> lista.count { it.ownerUid == uid && esPendiente(it) } }
 
-    override suspend fun obtenerPorId(id: Int): RecordatorioEntity? = filas.value.firstOrNull { it.id == id }
+    override fun contarConError(uid: String): Flow<Int> =
+        filas.map { lista -> lista.count { it.ownerUid == uid && it.syncStatus == SyncStatus.ERROR } }
 
-    override suspend fun obtenerPorClientId(clientId: String): RecordatorioEntity? =
-        filas.value.firstOrNull { it.clientId == clientId }
+    override suspend fun obtenerPorId(uid: String, id: Int): RecordatorioEntity? =
+        filas.value.firstOrNull { it.id == id && it.ownerUid == uid }
 
-    override suspend fun obtenerPorRemoteId(remoteId: Long): RecordatorioEntity? =
-        filas.value.firstOrNull { it.remoteId == remoteId }
+    override suspend fun obtenerPorClientId(uid: String, clientId: String): RecordatorioEntity? =
+        filas.value.firstOrNull { it.clientId == clientId && it.ownerUid == uid }
 
-    override suspend fun obtenerPendientes(): List<RecordatorioEntity> = filas.value
-        .filter { it.syncStatus == SyncStatus.PENDING || it.syncStatus == SyncStatus.PENDING_DELETE }
+    override suspend fun obtenerPendientes(uid: String): List<RecordatorioEntity> = filas.value
+        .filter { it.ownerUid == uid && esPendiente(it) }
         .sortedWith(compareBy<RecordatorioEntity> { it.actualizadoEn }.thenBy { it.id })
 
-    override suspend fun obtenerSincronizados(): List<RecordatorioEntity> =
-        filas.value.filter { it.syncStatus == SyncStatus.SYNCED && it.remoteId != null }
+    override suspend fun obtenerSincronizados(uid: String): List<RecordatorioEntity> =
+        filas.value.filter { it.ownerUid == uid && it.syncStatus == SyncStatus.SYNCED }
 
     override suspend fun insertar(entidad: RecordatorioEntity): Long {
         // Reproduce el índice único de client_id.
@@ -83,25 +84,26 @@ class DaoFalso : RecordatorioDao {
         return 1
     }
 
-    override suspend fun eliminarPorId(id: Int): Int {
-        filas.update { lista -> lista.filter { it.id != id } }
+    override suspend fun eliminarPorId(uid: String, id: Int): Int {
+        filas.update { lista -> lista.filter { !(it.id == id && it.ownerUid == uid) } }
         return 1
     }
 
-    override suspend fun marcarParaEliminar(id: Int, ahora: Long): Int {
+    override suspend fun marcarParaEliminar(uid: String, id: Int, ahora: Long): Int {
         filas.update { lista ->
             lista.map {
-                if (it.id == id) it.copy(syncStatus = SyncStatus.PENDING_DELETE, actualizadoEn = ahora, intentos = 0, ultimoError = null)
+                if (it.id == id && it.ownerUid == uid)
+                    it.copy(syncStatus = SyncStatus.PENDING_DELETE, actualizadoEn = ahora, intentos = 0, ultimoError = null)
                 else it
             }
         }
         return 1
     }
 
-    override suspend fun marcarTodosParaEliminar(ahora: Long): Int {
+    override suspend fun marcarTodosParaEliminar(uid: String, ahora: Long): Int {
         filas.update { lista ->
             lista.map {
-                if (it.syncStatus != SyncStatus.PENDING_DELETE) {
+                if (it.ownerUid == uid && it.syncStatus != SyncStatus.PENDING_DELETE) {
                     it.copy(syncStatus = SyncStatus.PENDING_DELETE, actualizadoEn = ahora, intentos = 0, ultimoError = null)
                 } else it
             }
@@ -109,11 +111,10 @@ class DaoFalso : RecordatorioDao {
         return 1
     }
 
-    override suspend fun marcarSincronizado(id: Int, remoteId: Long, version: Long): Int {
+    override suspend fun marcarSincronizado(uid: String, id: Int, version: Long): Int {
         filas.update { lista ->
             lista.map {
-                if (it.id != id) it else it.copy(
-                    remoteId = remoteId,
+                if (it.id != id || it.ownerUid != uid) it else it.copy(
                     intentos = 0,
                     ultimoError = null,
                     syncStatus = when {
@@ -127,10 +128,12 @@ class DaoFalso : RecordatorioDao {
         return 1
     }
 
-    override suspend fun registrarFallo(id: Int, intentos: Int, error: String, marcarError: Int, version: Long): Int {
+    override suspend fun registrarFallo(
+        uid: String, id: Int, intentos: Int, error: String, marcarError: Int, version: Long
+    ): Int {
         filas.update { lista ->
             lista.map {
-                if (it.id == id && it.actualizadoEn == version) {
+                if (it.id == id && it.ownerUid == uid && it.actualizadoEn == version) {
                     it.copy(
                         intentos = intentos,
                         ultimoError = error,
@@ -142,13 +145,19 @@ class DaoFalso : RecordatorioDao {
         return 1
     }
 
-    override suspend fun reintentarConError(): Int {
+    override suspend fun reintentarConError(uid: String): Int {
         filas.update { lista ->
             lista.map {
-                if (it.syncStatus == SyncStatus.ERROR) it.copy(syncStatus = SyncStatus.PENDING, intentos = 0, ultimoError = null)
+                if (it.ownerUid == uid && it.syncStatus == SyncStatus.ERROR)
+                    it.copy(syncStatus = SyncStatus.PENDING, intentos = 0, ultimoError = null)
                 else it
             }
         }
+        return 1
+    }
+
+    override suspend fun eliminarSincronizados(uid: String): Int {
+        filas.update { lista -> lista.filter { !(it.ownerUid == uid && it.syncStatus == SyncStatus.SYNCED) } }
         return 1
     }
 }
@@ -164,51 +173,61 @@ class PreferenciasFalsas(inicial: PreferenciasUsuario = PreferenciasUsuario()) :
 }
 
 /**
- * API de prueba respaldada por el servidor simulado real (con su idempotencia por clientId) y
- * con interruptores para provocar excepciones de red o códigos HTTP de error.
+ * Servicio remoto de prueba que se comporta como Firestore con las reglas de seguridad aplicadas:
+ * guarda por cuenta y por clientId (set = upsert idempotente) y rechaza con 403 cualquier acceso
+ * a una cuenta distinta de [uidAutenticado].
  */
-class ApiFalsa(val servidor: ServidorSimulado = ServidorSimulado(archivo = null, latenciaMs = 0L, sembrar = false)) : RecordatoriosApi {
-    var excepcion: IOException? = null
-    var codigoHttp: Int? = null
+class FuenteRemotaFalsa(var uidAutenticado: String? = null) : FuenteRemota {
+    private val datos = mutableMapOf<String, MutableMap<String, RecordatorioDto>>()
+
+    /** Si no es null, toda operación devuelve este fallo (sin conexión, 500, timeout, etc.). */
+    var fallo: ResultadoRemoto<Nothing>? = null
     var retardoMs: Long = 0L
 
-    /** Se ejecuta después de que el servidor procesó una creación (simula cambios del usuario durante el envío). */
+    /** Se ejecuta después de que el servicio guardó (simula cambios del usuario durante el envío). */
     var durante: (suspend () -> Unit)? = null
 
-    var llamadasCrear = 0
+    var escrituras = 0
 
-    private suspend fun <T> conFallos(bloque: () -> Response<T>): Response<T> {
+    fun documentos(uid: String): List<RecordatorioDto> = datos[uid]?.values?.toList().orEmpty()
+
+    /** Simula que otro dispositivo de la cuenta escribe directamente en el servicio. */
+    fun escribirDesdeOtroDispositivo(uid: String, dto: RecordatorioDto) {
+        datos.getOrPut(uid) { mutableMapOf() }[dto.clientId] = dto
+    }
+
+    private fun denegado(uid: String): ResultadoRemoto<Nothing>? = when {
+        uidAutenticado == null -> ResultadoRemoto.SolicitudInvalida(401, "sin sesión")
+        uid != uidAutenticado -> ResultadoRemoto.SolicitudInvalida(403, "reglas de seguridad")
+        else -> null
+    }
+
+    private suspend fun previo(uid: String): ResultadoRemoto<Nothing>? {
         if (retardoMs > 0) delay(retardoMs)
-        excepcion?.let { throw it }
-        codigoHttp?.let {
-            return Response.error(it, """{"error":"simulado"}""".toResponseBody("application/json".toMediaType()))
-        }
-        return bloque()
+        return fallo ?: denegado(uid)
     }
 
-    override suspend fun listar(): Response<List<RecordatorioDto>> = conFallos { Response.success(servidor.listar()) }
-
-    override suspend fun crear(recordatorio: RecordatorioDto): Response<RecordatorioDto> {
-        llamadasCrear++
-        val respuesta = conFallos { Response.success(201, servidor.crear(recordatorio).first) }
-        if (respuesta.isSuccessful) durante?.invoke()
-        return respuesta
+    override suspend fun listar(uid: String): ResultadoRemoto<List<RecordatorioDto>> {
+        previo(uid)?.let { return it }
+        return ResultadoRemoto.Exito(documentos(uid))
     }
 
-    override suspend fun actualizar(id: Long, recordatorio: RecordatorioDto): Response<RecordatorioDto> =
-        conFallos {
-            val actualizado = servidor.actualizar(id, recordatorio)
-            if (actualizado != null) Response.success(actualizado)
-            else Response.error(404, """{"error":"no existe"}""".toResponseBody("application/json".toMediaType()))
-        }
-
-    override suspend fun eliminar(id: Long): Response<Unit> = conFallos {
-        if (servidor.eliminar(id)) Response.success(Unit)
-        else Response.error(404, """{"error":"no existe"}""".toResponseBody("application/json".toMediaType()))
+    override suspend fun guardar(uid: String, recordatorio: RecordatorioDto): ResultadoRemoto<Unit> {
+        previo(uid)?.let { return it }
+        datos.getOrPut(uid) { mutableMapOf() }[recordatorio.clientId] = recordatorio
+        escrituras++
+        durante?.invoke()
+        return ResultadoRemoto.Exito(Unit)
     }
 
-    override suspend fun eliminarPorClientId(clientId: String): Response<Unit> = conFallos {
-        if (servidor.eliminarPorClientId(clientId)) Response.success(Unit)
-        else Response.error(404, """{"error":"no existe"}""".toResponseBody("application/json".toMediaType()))
+    override suspend fun eliminar(uid: String, clientId: String): ResultadoRemoto<Unit> {
+        previo(uid)?.let { return it }
+        datos[uid]?.remove(clientId) // borrar algo que no existe es una operación válida e idempotente
+        return ResultadoRemoto.Exito(Unit)
+    }
+
+    override suspend fun probarAccesoAjeno(uidAjeno: String): ResultadoRemoto<Int> {
+        previo(uidAjeno)?.let { return it }
+        return ResultadoRemoto.Exito(documentos(uidAjeno).size)
     }
 }

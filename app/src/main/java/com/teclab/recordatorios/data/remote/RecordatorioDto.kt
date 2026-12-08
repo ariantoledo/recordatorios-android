@@ -1,20 +1,17 @@
 package com.teclab.recordatorios.data.remote
 
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
-
 /**
- * DTO: representa el contrato del servicio (JSON). No llega nunca a las funciones componibles:
- * el repositorio lo transforma en entidad (Room) o modelo de dominio mediante funciones de mapeo.
+ * DTO: representa el contrato con el servicio remoto (documento de Firestore). No llega nunca a
+ * las funciones componibles: el repositorio lo transforma en entidad (Room) o modelo de dominio
+ * mediante funciones de mapeo.
  *
- * - id: identificador que asigna el servicio (null al crear).
- * - clientId: UUID generado por la app; el servicio lo usa para detectar operaciones repetidas.
+ * - clientId: UUID generado por la app. Es también el id del documento en Firestore
+ *   (users/{uid}/reminders/{clientId}), por lo que reenviar el mismo recordatorio modifica el
+ *   mismo documento y nunca crea una copia.
  * - prioridad: BAJA | MEDIA | ALTA. estado: PENDIENTE | COMPLETADO | POSTERGADO.
  * - fechas en formato ISO (yyyy-MM-dd); actualizadoEn en milisegundos desde 1970.
  */
-@Serializable
 data class RecordatorioDto(
-    val id: Long? = null,
     val clientId: String,
     val titulo: String,
     val descripcion: String? = null,
@@ -27,15 +24,8 @@ data class RecordatorioDto(
     val actualizadoEn: Long
 )
 
-@Serializable
 data class UbicacionDto(
     val nombre: String,
     val latitud: Double,
     val longitud: Double
 )
-
-/** Configuración de JSON compartida por Retrofit y el servidor simulado. */
-val JsonRed = Json {
-    ignoreUnknownKeys = true
-    encodeDefaults = true
-}

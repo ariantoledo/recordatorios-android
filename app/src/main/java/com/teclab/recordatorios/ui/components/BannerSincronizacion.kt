@@ -26,6 +26,8 @@ fun textoMotivo(motivo: MotivoFallo): String = when (motivo) {
     MotivoFallo.ERROR_SERVIDOR -> "error del servidor"
     MotivoFallo.SOLICITUD_INVALIDA -> "el servicio rechazó la solicitud"
     MotivoFallo.RESPUESTA_INVALIDA -> "respuesta ilegible del servicio"
+    MotivoFallo.SIN_SESION -> "la sesión no está activa"
+    MotivoFallo.ACCESO_DENEGADO -> "acceso denegado por las reglas de seguridad"
 }
 
 fun textoUltimaSincronizacion(estado: EstadoSincronizacion): String {
@@ -50,7 +52,7 @@ fun BannerSincronizacion(estado: EstadoSincronizacion, modifier: Modifier = Modi
         estado.conError > 0 ->
             "${cantidad(estado.conError)} con error de sincronización. Tocá el botón de actualizar para reintentar."
         estado.pendientes > 0 ->
-            "${cantidad(estado.pendientes)} de sincronizar" + (falla?.let { " · ${textoMotivo(it)}" } ?: "")
+            "${cantidad(estado.pendientes)} por sincronizar" + (falla?.let { " · ${textoMotivo(it)}" } ?: "")
         else -> "Todo sincronizado"
     }
     val fondo = when {

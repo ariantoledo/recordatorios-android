@@ -14,7 +14,9 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.teclab.recordatorios.data.ControlSimulacion
+import com.teclab.recordatorios.BuildConfig
 import com.teclab.recordatorios.data.RecordatoriosRepository
+import com.teclab.recordatorios.data.auth.AuthRepository
 import com.teclab.recordatorios.data.prefs.PreferenciasRepository
 import com.teclab.recordatorios.data.remote.ControlRed
 import com.teclab.recordatorios.ui.PantallaAjustes
@@ -55,7 +57,9 @@ fun AppNavHost(
     repositorio: RecordatoriosRepository,
     simulador: ControlSimulacion,
     preferencias: PreferenciasRepository,
+    autenticacion: AuthRepository,
     controlRed: ControlRed?,
+    cerrarSesion: suspend () -> Unit,
     modifier: Modifier = Modifier,
     navController: NavHostController = rememberNavController()
 ) {
@@ -84,7 +88,8 @@ fun AppNavHost(
                 onSimularDatos = viewModel::onSimularDatos,
                 onSimularVacio = viewModel::onSimularVacio,
                 onSimularErrorCarga = viewModel::onSimularErrorCarga,
-                onSimularErrorGuardado = viewModel::onSimularErrorGuardado
+                onSimularErrorGuardado = viewModel::onSimularErrorGuardado,
+                mostrarSimulacion = BuildConfig.HERRAMIENTAS_PRUEBA
             )
         }
 
@@ -139,7 +144,12 @@ fun AppNavHost(
         composable<AjustesRoute> {
             val viewModel: AjustesViewModel = viewModel(
                 factory = viewModelFactory {
-                    initializer { AjustesViewModel(preferencias, repositorio, controlRed) }
+                    initializer {
+                        AjustesViewModel(
+                            preferencias, repositorio, autenticacion, controlRed,
+                            cerrarSesion, BuildConfig.VERSION_NAME, BuildConfig.HERRAMIENTAS_PRUEBA
+                        )
+                    }
                 }
             )
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -152,7 +162,9 @@ fun AppNavHost(
                 onOrdenChange = viewModel::onOrdenChange,
                 onFiltroPrioridadChange = viewModel::onFiltroPrioridadChange,
                 onSincronizar = viewModel::onSincronizar,
-                onModoRedChange = viewModel::onModoRedChange
+                onModoRedChange = viewModel::onModoRedChange,
+                onCerrarSesion = viewModel::onCerrarSesion,
+                onProbarAccesoAjeno = viewModel::onProbarAccesoAjeno
             )
         }
     }

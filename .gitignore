@@ -8,3 +8,11 @@
 /captures/
 .externalNativeBuild
 .cxx
+
+# Firma de la versión release: claves y credenciales nunca se versionan
+keystore.properties
+*.jks
+*.keystore
+
+# Configuración de Firebase: en CI se genera desde un Secret
+app/google-services.json

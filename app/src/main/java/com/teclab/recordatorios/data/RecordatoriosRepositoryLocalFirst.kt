@@ -6,21 +6,21 @@ import com.teclab.recordatorios.data.local.RecordatorioEntity
 import com.teclab.recordatorios.data.local.SyncStatus
 import com.teclab.recordatorios.data.prefs.OrdenListado
 import com.teclab.recordatorios.data.prefs.PreferenciasRepository
+import com.teclab.recordatorios.data.remote.FuenteRemota
 import com.teclab.recordatorios.data.remote.RecordatorioDto
-import com.teclab.recordatorios.data.remote.RecordatoriosApi
 import com.teclab.recordatorios.data.remote.ResultadoRemoto
 import com.teclab.recordatorios.data.remote.esReintentable
-import com.teclab.recordatorios.data.remote.llamarServicio
-import com.teclab.recordatorios.data.remote.llamarServicioSinCuerpo
 import com.teclab.recordatorios.model.Recordatorio
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -30,20 +30,23 @@ import java.time.LocalDate
 import java.util.UUID
 
 /**
- * Repositorio local-first.
+ * Repositorio local-first con cuentas de usuario.
  *
  * - Room es la fuente de verdad: la interfaz solo lee de la base y se entera de los cambios por Flow.
+ * - Todo registro pertenece a una cuenta (uid) y las consultas siempre filtran por la cuenta activa.
  * - Toda escritura se aplica primero en Room y queda marcada (PENDING / PENDING_DELETE).
- * - La sincronización envía lo pendiente al servicio y luego incorpora lo remoto, sin crear
- *   registros nuevos para lo que ya existe (ver "Estrategia anti-duplicados" en el informe).
- * - Los errores de red se interpretan aquí; hacia arriba solo salen estados recuperables.
+ * - La sincronización envía lo pendiente a la fuente remota (Firestore) y luego incorpora lo remoto,
+ *   sin crear registros nuevos para lo que ya existe: el identificador estable es el clientId.
+ * - Los errores del proveedor se interpretan aquí; hacia arriba solo salen estados recuperables.
  */
 class RecordatoriosRepositoryLocalFirst(
     private val dao: RecordatorioDao,
-    private val api: RecordatoriosApi,
+    private val remota: FuenteRemota,
     private val preferencias: PreferenciasRepository,
     private val transacciones: EjecutorTransacciones,
     private val alcance: CoroutineScope,
+    /** uid de la cuenta activa (null = sin sesión). */
+    private val uidActual: StateFlow<String?>,
     private val reloj: () -> Long = { System.currentTimeMillis() },
     private val generarClientId: () -> String = { UUID.randomUUID().toString() },
     private val sincronizarAlCambiar: Boolean = true,
@@ -66,7 +69,10 @@ class RecordatoriosRepositoryLocalFirst(
     @Volatile
     private var fallarGuardado = false
 
-    // ================= Lectura (siempre desde Room) =================
+    private fun requerirUid(): String =
+        uidActual.value ?: throw IllegalStateException("No hay una sesión activa")
+
+    // ================= Lectura (siempre desde Room, solo de la cuenta activa) =================
 
     @OptIn(ExperimentalCoroutinesApi::class)
     override fun observarRecordatorios(): Flow<List<Recordatorio>> = flow {
@@ -75,11 +81,18 @@ class RecordatoriosRepositoryLocalFirst(
             throw IOException("Fallo de lectura simulado")
         }
         emitAll(
-            preferencias.preferencias.flatMapLatest { p ->
-                dao.observarFiltrado(
-                    ocultarCompletados = if (p.mostrarCompletados) 0 else 1,
-                    prioridad = p.filtroPrioridad.nivel
-                ).map { filas -> ordenar(filas.map { it.aDominio() }, p.orden) }
+            uidActual.flatMapLatest { uid ->
+                if (uid == null) {
+                    flowOf(emptyList())
+                } else {
+                    preferencias.preferencias.flatMapLatest { p ->
+                        dao.observarFiltrado(
+                            uid = uid,
+                            ocultarCompletados = if (p.mostrarCompletados) 0 else 1,
+                            prioridad = p.filtroPrioridad.nivel
+                        ).map { filas -> ordenar(filas.map { it.aDominio() }, p.orden) }
+                    }
+                }
             }
         )
     }
@@ -90,18 +103,28 @@ class RecordatoriosRepositoryLocalFirst(
         OrdenListado.TITULO -> lista.sortedBy { it.titulo.lowercase() }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     override fun observarRecordatorio(id: Int): Flow<Recordatorio?> =
-        dao.observarPorId(id).map { it?.aDominio() }
+        uidActual.flatMapLatest { uid ->
+            if (uid == null) flowOf(null) else dao.observarPorId(uid, id).map { it?.aDominio() }
+        }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     override fun observarEstadoSincronizacion(): Flow<EstadoSincronizacion> =
-        combine(interno, dao.contarPendientes(), dao.contarConError()) { i, pendientes, errores ->
-            EstadoSincronizacion(
-                enCurso = i.enCurso,
-                pendientes = pendientes,
-                conError = errores,
-                ultimoResultado = i.ultimoResultado,
-                ultimaSincronizacionMs = i.ultimaMs
-            )
+        uidActual.flatMapLatest { uid ->
+            if (uid == null) {
+                flowOf(EstadoSincronizacion())
+            } else {
+                combine(interno, dao.contarPendientes(uid), dao.contarConError(uid)) { i, pendientes, errores ->
+                    EstadoSincronizacion(
+                        enCurso = i.enCurso,
+                        pendientes = pendientes,
+                        conError = errores,
+                        ultimoResultado = i.ultimoResultado,
+                        ultimaSincronizacionMs = i.ultimaMs
+                    )
+                }
+            }
         }
 
     // ================= Escritura (primero Room) =================
@@ -111,20 +134,22 @@ class RecordatoriosRepositoryLocalFirst(
             fallarGuardado = false
             throw IOException("Fallo de almacenamiento simulado")
         }
-        val entidad = nuevaEntidad(recordatorio, generarClientId(), reloj())
+        val uid = requerirUid()
+        val entidad = nuevaEntidad(recordatorio, uid, generarClientId(), reloj())
         val id = dao.insertar(entidad).toInt()
         programarSincronizacion()
         return entidad.copy(id = id).aDominio()
     }
 
     override suspend fun actualizarRecordatorio(recordatorio: Recordatorio) {
-        val existente = dao.obtenerPorId(recordatorio.id) ?: return
+        val uid = requerirUid()
+        val existente = dao.obtenerPorId(uid, recordatorio.id) ?: return
         dao.actualizar(recordatorio.volcarEn(existente, reloj()))
         programarSincronizacion()
     }
 
     override suspend fun eliminarRecordatorio(id: Int) {
-        dao.marcarParaEliminar(id, reloj())
+        dao.marcarParaEliminar(requerirUid(), id, reloj())
         programarSincronizacion()
     }
 
@@ -135,11 +160,12 @@ class RecordatoriosRepositoryLocalFirst(
     // ================= Sincronización =================
 
     override suspend fun sincronizar(reintentarErrores: Boolean): ResultadoSincronizacion {
+        val uid = uidActual.value ?: return ResultadoSincronizacion.Fallida(MotivoFallo.SIN_SESION)
         // Si ya hay una en curso no se inicia otra: evita enviar la misma operación dos veces.
         if (!candado.tryLock()) return ResultadoSincronizacion.OmitidaEnCurso
         try {
             interno.update { it.copy(enCurso = true) }
-            val resultado = ejecutarSincronizacion(reintentarErrores)
+            val resultado = ejecutarSincronizacion(uid, reintentarErrores)
             interno.update { it.copy(enCurso = false, ultimoResultado = resultado, ultimaMs = reloj()) }
             return resultado
         } finally {
@@ -148,33 +174,33 @@ class RecordatoriosRepositoryLocalFirst(
         }
     }
 
-    private suspend fun ejecutarSincronizacion(reintentarErrores: Boolean): ResultadoSincronizacion {
-        if (reintentarErrores) dao.reintentarConError()
+    private suspend fun ejecutarSincronizacion(uid: String, reintentarErrores: Boolean): ResultadoSincronizacion {
+        if (reintentarErrores) dao.reintentarConError(uid)
 
         // 1) Enviar lo pendiente, en el orden en que se creó o modificó.
         var enviados = 0
         var rechazadas = 0
-        for (fila in dao.obtenerPendientes()) {
-            val resultado = enviar(fila)
+        for (fila in dao.obtenerPendientes(uid)) {
+            val resultado = enviar(uid, fila)
             when {
                 resultado is ResultadoRemoto.Exito<*> -> enviados++
-                resultado.esReintentable -> {
-                    // Sin red o servidor caído: se conserva todo y se corta; se reintentará luego.
-                    registrarFallo(fila, resultado, definitivo = false)
+                cortaLaSincronizacion(resultado) -> {
+                    // Sin red, servidor caído o sesión no reconocida: se conserva todo y se reintenta luego.
+                    registrarFallo(uid, fila, resultado, definitivo = false)
                     return ResultadoSincronizacion.Fallida(motivoDe(resultado))
                 }
                 else -> {
                     // El servicio rechazó este registro: queda en ERROR y se sigue con los demás.
-                    registrarFallo(fila, resultado, definitivo = true)
+                    registrarFallo(uid, fila, resultado, definitivo = true)
                     rechazadas++
                 }
             }
         }
 
         // 2) Incorporar lo que hay en el servicio.
-        return when (val remoto = llamarServicio { api.listar() }) {
+        return when (val remoto = remota.listar(uid)) {
             is ResultadoRemoto.Exito -> {
-                val recibidos = fusionar(remoto.dato)
+                val recibidos = fusionar(uid, remoto.dato)
                 if (rechazadas > 0) ResultadoSincronizacion.Fallida(MotivoFallo.SOLICITUD_INVALIDA)
                 else ResultadoSincronizacion.Exitosa(enviados, recibidos)
             }
@@ -182,49 +208,41 @@ class RecordatoriosRepositoryLocalFirst(
         }
     }
 
-    private suspend fun enviar(fila: RecordatorioEntity): ResultadoRemoto<*> = when {
-        fila.syncStatus == SyncStatus.PENDING_DELETE -> eliminarRemoto(fila)
-        fila.remoteId == null -> crearRemoto(fila)
-        else -> actualizarRemoto(fila, fila.remoteId)
-    }
+    private suspend fun enviar(uid: String, fila: RecordatorioEntity): ResultadoRemoto<*> =
+        if (fila.syncStatus == SyncStatus.PENDING_DELETE) eliminarRemoto(uid, fila) else guardarRemoto(uid, fila)
 
-    private suspend fun crearRemoto(fila: RecordatorioEntity): ResultadoRemoto<*> {
-        val resultado = llamarServicio { api.crear(fila.aDto()) }
-        if (resultado !is ResultadoRemoto.Exito) return resultado
-        val remoteId = resultado.dato.id ?: return ResultadoRemoto.RespuestaInvalida
-        // Se actualiza la MISMA fila: nunca se inserta otra.
-        dao.marcarSincronizado(fila.id, remoteId, fila.actualizadoEn)
+    private suspend fun guardarRemoto(uid: String, fila: RecordatorioEntity): ResultadoRemoto<*> {
+        val resultado = remota.guardar(uid, fila.aDto())
+        // Se actualiza la MISMA fila: nunca se inserta otra. Solo pasa a SYNCED si no cambió mientras se enviaba.
+        if (resultado is ResultadoRemoto.Exito) dao.marcarSincronizado(uid, fila.id, fila.actualizadoEn)
         return resultado
     }
 
-    private suspend fun actualizarRemoto(fila: RecordatorioEntity, remoteId: Long): ResultadoRemoto<*> {
-        val resultado = llamarServicio { api.actualizar(remoteId, fila.aDto()) }
-        if (resultado is ResultadoRemoto.Exito) dao.marcarSincronizado(fila.id, remoteId, fila.actualizadoEn)
+    private suspend fun eliminarRemoto(uid: String, fila: RecordatorioEntity): ResultadoRemoto<*> {
+        val resultado = remota.eliminar(uid, fila.clientId)
+        if (resultado is ResultadoRemoto.Exito) dao.eliminarPorId(uid, fila.id)
         return resultado
     }
 
-    private suspend fun eliminarRemoto(fila: RecordatorioEntity): ResultadoRemoto<*> {
-        val remoteId = fila.remoteId
-        val resultado = if (remoteId != null) {
-            llamarServicioSinCuerpo { api.eliminar(remoteId) }
-        } else {
-            llamarServicioSinCuerpo { api.eliminarPorClientId(fila.clientId) }
-        }
-        // 404 significa que ya no existe en el servicio: la baja está lograda igualmente.
-        val lograda = resultado is ResultadoRemoto.Exito ||
-            (resultado is ResultadoRemoto.SolicitudInvalida && resultado.codigo == 404)
-        if (lograda) {
-            dao.eliminarPorId(fila.id)
-            return ResultadoRemoto.Exito(Unit)
-        }
-        return resultado
-    }
+    /** 401 (sesión no reconocida) corta igual que la falta de red: no es culpa del registro. */
+    private fun cortaLaSincronizacion(resultado: ResultadoRemoto<*>): Boolean =
+        resultado.esReintentable || esSesionNoReconocida(resultado)
 
-    private suspend fun registrarFallo(fila: RecordatorioEntity, resultado: ResultadoRemoto<*>, definitivo: Boolean) {
-        // Estar sin conexión no consume intentos: no es culpa del registro ni del servidor.
-        val intentos = if (resultado is ResultadoRemoto.SinConexion) fila.intentos else fila.intentos + 1
+    private fun esSesionNoReconocida(resultado: ResultadoRemoto<*>): Boolean =
+        resultado is ResultadoRemoto.SolicitudInvalida && resultado.codigo == 401
+
+    private suspend fun registrarFallo(
+        uid: String,
+        fila: RecordatorioEntity,
+        resultado: ResultadoRemoto<*>,
+        definitivo: Boolean
+    ) {
+        // Estar sin conexión (o sin sesión) no consume intentos: no es culpa del registro ni del servidor.
+        val noConsume = resultado is ResultadoRemoto.SinConexion || esSesionNoReconocida(resultado)
+        val intentos = if (noConsume) fila.intentos else fila.intentos + 1
         val marcarError = definitivo || intentos >= maxIntentos
         dao.registrarFallo(
+            uid = uid,
             id = fila.id,
             intentos = intentos,
             error = describir(resultado),
@@ -234,40 +252,33 @@ class RecordatoriosRepositoryLocalFirst(
     }
 
     /**
-     * Incorpora lo recibido sin duplicar: cada DTO se busca por clientId (o por remoteId) y, si ya
-     * existe, se actualiza esa fila; solo lo desconocido se inserta. Los cambios locales pendientes
-     * no se pisan, y las bajas pendientes no se "resucitan".
+     * Incorpora lo recibido sin duplicar: cada DTO se busca por clientId y, si ya existe, se actualiza
+     * esa fila; solo lo desconocido se inserta. Los cambios locales pendientes no se pisan, y las
+     * bajas pendientes no se "resucitan".
      */
-    private suspend fun fusionar(remotos: List<RecordatorioDto>): Int = transacciones.enTransaccion {
+    private suspend fun fusionar(uid: String, remotos: List<RecordatorioDto>): Int = transacciones.enTransaccion {
         var cambios = 0
-        val idsRemotos = HashSet<Long>()
+        val idsRemotos = HashSet<String>()
 
         for (dto in remotos) {
-            val remoteId = dto.id ?: continue
-            idsRemotos += remoteId
-            val local = dao.obtenerPorClientId(dto.clientId) ?: dao.obtenerPorRemoteId(remoteId)
-
+            idsRemotos += dto.clientId
+            val local = dao.obtenerPorClientId(uid, dto.clientId)
             when {
                 local == null -> {
-                    dao.insertar(dto.aEntidad(null))
+                    dao.insertar(dto.aEntidad(uid, null))
                     cambios++
                 }
                 local.syncStatus == SyncStatus.SYNCED && dto.actualizadoEn > local.actualizadoEn -> {
-                    dao.actualizar(dto.aEntidad(local))
+                    dao.actualizar(dto.aEntidad(uid, local))
                     cambios++
-                }
-                local.remoteId == null -> {
-                    // Llegó al servicio pero no se alcanzó a confirmar: se vincula sin crear otra fila.
-                    dao.actualizar(local.copy(remoteId = remoteId))
                 }
             }
         }
 
-        // Lo que estaba sincronizado y ya no existe en el servicio fue eliminado en otro lugar.
-        for (local in dao.obtenerSincronizados()) {
-            val remoteId = local.remoteId ?: continue
-            if (remoteId !in idsRemotos) {
-                dao.eliminarPorId(local.id)
+        // Lo que estaba sincronizado y ya no existe en el servicio fue eliminado desde otro dispositivo.
+        for (local in dao.obtenerSincronizados(uid)) {
+            if (local.clientId !in idsRemotos) {
+                dao.eliminarPorId(uid, local.id)
                 cambios++
             }
         }
@@ -278,7 +289,11 @@ class RecordatoriosRepositoryLocalFirst(
         is ResultadoRemoto.SinConexion -> MotivoFallo.SIN_CONEXION
         is ResultadoRemoto.Timeout -> MotivoFallo.TIMEOUT
         is ResultadoRemoto.ErrorServidor -> MotivoFallo.ERROR_SERVIDOR
-        is ResultadoRemoto.SolicitudInvalida -> MotivoFallo.SOLICITUD_INVALIDA
+        is ResultadoRemoto.SolicitudInvalida -> when (resultado.codigo) {
+            401 -> MotivoFallo.SIN_SESION
+            403 -> MotivoFallo.ACCESO_DENEGADO
+            else -> MotivoFallo.SOLICITUD_INVALIDA
+        }
         else -> MotivoFallo.RESPUESTA_INVALIDA
     }
 
@@ -286,21 +301,41 @@ class RecordatoriosRepositoryLocalFirst(
         is ResultadoRemoto.SinConexion -> "Sin conexión"
         is ResultadoRemoto.Timeout -> "El servicio no respondió a tiempo"
         is ResultadoRemoto.ErrorServidor -> "Error del servidor (${resultado.codigo})"
-        is ResultadoRemoto.SolicitudInvalida -> "Solicitud rechazada (${resultado.codigo})"
+        is ResultadoRemoto.SolicitudInvalida -> when (resultado.codigo) {
+            401 -> "Sesión no reconocida por el servicio"
+            403 -> "Acceso denegado por las reglas de seguridad"
+            else -> "Solicitud rechazada (${resultado.codigo})"
+        }
         else -> "Respuesta inválida del servicio"
     }
 
-    // ================= Simulación (menú de la pantalla de listado) =================
+    // ================= Sesión y seguridad =================
+
+    override suspend fun alCerrarSesion(uid: String) {
+        dao.eliminarSincronizados(uid)
+    }
+
+    override suspend fun probarAccesoAjeno(uidAjeno: String): ResultadoPruebaAcceso =
+        when (val resultado = remota.probarAccesoAjeno(uidAjeno)) {
+            is ResultadoRemoto.Exito -> ResultadoPruebaAcceso.Permitido(resultado.dato)
+            is ResultadoRemoto.SolicitudInvalida ->
+                if (resultado.codigo == 401 || resultado.codigo == 403) ResultadoPruebaAcceso.Denegado(resultado.codigo)
+                else ResultadoPruebaAcceso.NoConcluyente(motivoDe(resultado))
+            else -> ResultadoPruebaAcceso.NoConcluyente(motivoDe(resultado))
+        }
+
+    // ================= Simulación (menú de la pantalla de listado, solo flavor dev) =================
 
     override suspend fun usarDatosDeEjemplo() {
+        val uid = requerirUid()
         transacciones.enTransaccion {
             recordatoriosSimulados(LocalDate.now()).forEachIndexed { indice, ejemplo ->
-                // clientId fijo: pulsar la opción varias veces no genera duplicados.
-                val clientId = "ejemplo-${indice + 1}"
+                // clientId fijo por cuenta: pulsar la opción varias veces no genera duplicados.
+                val clientId = "ejemplo-${uid.take(8)}-${indice + 1}"
                 val ahora = reloj() + indice
-                val existente = dao.obtenerPorClientId(clientId)
+                val existente = dao.obtenerPorClientId(uid, clientId)
                 when {
-                    existente == null -> dao.insertar(nuevaEntidad(ejemplo, clientId, ahora))
+                    existente == null -> dao.insertar(nuevaEntidad(ejemplo, uid, clientId, ahora))
                     existente.syncStatus == SyncStatus.PENDING_DELETE ->
                         dao.actualizar(ejemplo.volcarEn(existente, ahora))
                     else -> Unit
@@ -311,7 +346,7 @@ class RecordatoriosRepositoryLocalFirst(
     }
 
     override suspend fun usarListaVacia() {
-        dao.marcarTodosParaEliminar(reloj())
+        dao.marcarTodosParaEliminar(requerirUid(), reloj())
         programarSincronizacion()
     }
 

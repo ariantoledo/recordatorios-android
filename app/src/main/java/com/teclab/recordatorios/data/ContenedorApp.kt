@@ -1,31 +1,41 @@
 package com.teclab.recordatorios.data
 
 import android.content.Context
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreSettings
+import com.google.firebase.firestore.MemoryCacheSettings
 import com.teclab.recordatorios.BuildConfig
+import com.teclab.recordatorios.data.auth.AuthRepository
+import com.teclab.recordatorios.data.auth.AuthRepositoryFirebase
+import com.teclab.recordatorios.data.auth.EstadoSesion
 import com.teclab.recordatorios.data.local.EjecutorTransaccionesRoom
 import com.teclab.recordatorios.data.local.RecordatoriosDatabase
 import com.teclab.recordatorios.data.prefs.PreferenciasDataStore
 import com.teclab.recordatorios.data.prefs.PreferenciasRepository
 import com.teclab.recordatorios.data.prefs.dataStorePreferencias
 import com.teclab.recordatorios.data.remote.ControlRed
-import com.teclab.recordatorios.data.remote.InterceptorServidorSimulado
-import com.teclab.recordatorios.data.remote.ServidorSimulado
-import com.teclab.recordatorios.data.remote.crearApi
+import com.teclab.recordatorios.data.remote.FuenteRemota
+import com.teclab.recordatorios.data.remote.FuenteRemotaConFallos
+import com.teclab.recordatorios.data.remote.FuenteRemotaFirestore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import java.io.File
 
 /**
- * Contenedor de dependencias: crea una sola vez la base de datos, DataStore, el cliente de red y
- * el repositorio. Vive en la clase Application, por lo que sobrevive a la recreación de las Activity.
+ * Contenedor de dependencias. Es el único lugar que conoce Firebase: la interfaz y los ViewModels
+ * reciben interfaces (AuthRepository, RecordatoriosRepository) y nunca tipos del proveedor.
  */
 class ContenedorApp(contexto: Context) {
 
     private val aplicacion = contexto.applicationContext
 
-    /** Alcance de la aplicación para las sincronizaciones en segundo plano. */
     private val alcance = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private val baseDeDatos = RecordatoriosDatabase.obtener(aplicacion)
@@ -34,28 +44,61 @@ class ContenedorApp(contexto: Context) {
 
     private val monitor = MonitorConectividad(aplicacion)
 
-    private val servidorSimulado: ServidorSimulado? =
-        if (BuildConfig.USAR_SERVIDOR_SIMULADO) ServidorSimulado(File(aplicacion.filesDir, "servidor_simulado.json")) else null
+    // --- Firebase (detrás de la capa de datos) ---
+    private val firebaseAuth = FirebaseAuth.getInstance()
 
-    private val api = crearApi(
-        urlBase = BuildConfig.API_BASE_URL,
-        interceptorSimulado = servidorSimulado?.let { InterceptorServidorSimulado(it, monitor::hayConexion) }
+    private val firestore = FirebaseFirestore.getInstance().apply {
+        // Room es el almacenamiento local: se evita una segunda caché persistente de Firestore
+        // (así los datos de una cuenta no quedan guardados en otro lugar del dispositivo).
+        firestoreSettings = FirebaseFirestoreSettings.Builder()
+            .setLocalCacheSettings(MemoryCacheSettings.newBuilder().build())
+            .build()
+    }
+
+    val autenticacion: AuthRepository = AuthRepositoryFirebase(firebaseAuth)
+
+    /** uid de la cuenta activa (null si no hay sesión); es lo que aísla los datos por cuenta. */
+    private val uidActual: StateFlow<String?> = autenticacion.estado
+        .map { (it as? EstadoSesion.Activa)?.uid }
+        .distinctUntilChanged()
+        .stateIn(alcance, SharingStarted.Eagerly, (autenticacion.estado.value as? EstadoSesion.Activa)?.uid)
+
+    private val firestoreRemoto: FuenteRemota = FuenteRemotaFirestore(
+        firestore = firestore,
+        raiz = BuildConfig.RAIZ_USUARIOS,
+        hayConexion = monitor::hayConexion
     )
+
+    /** Solo en el flavor dev se envuelve con el simulador de fallos para probar escenarios. */
+    private val simulador: FuenteRemotaConFallos? =
+        if (BuildConfig.HERRAMIENTAS_PRUEBA) FuenteRemotaConFallos(firestoreRemoto) else null
 
     val repositorio = RecordatoriosRepositoryLocalFirst(
         dao = baseDeDatos.recordatorioDao(),
-        api = api,
+        remota = simulador ?: firestoreRemoto,
         preferencias = preferencias,
         transacciones = EjecutorTransaccionesRoom(baseDeDatos),
-        alcance = alcance
+        alcance = alcance,
+        uidActual = uidActual
     )
 
-    /** Controles de la red simulada (null si se configuró un servicio real). */
-    val controlRed: ControlRed? = servidorSimulado
+    /** Controles de red simulada (null en prod). */
+    val controlRed: ControlRed? = simulador
 
     init {
-        // Al abrir la app y cada vez que vuelve la conectividad se intenta sincronizar.
-        alcance.launch { repositorio.sincronizar() }
+        // Sincroniza al activarse una sesión y cada vez que vuelve la conectividad.
+        alcance.launch {
+            uidActual.collect { uid -> if (uid != null) repositorio.sincronizar() }
+        }
         monitor.alRecuperarConexion { alcance.launch { repositorio.sincronizar() } }
+        // Al abrir la app comprueba que la sesión guardada siga siendo válida.
+        alcance.launch { autenticacion.verificarSesion() }
+    }
+
+    /** Cierra sesión: primero limpia la copia local sincronizada de la cuenta, luego sale. */
+    suspend fun cerrarSesion() {
+        val uid = uidActual.value
+        if (uid != null) repositorio.alCerrarSesion(uid)
+        autenticacion.cerrarSesion()
     }
 }

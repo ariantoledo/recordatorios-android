@@ -29,6 +29,27 @@ interface RecordatoriosRepository {
      * OmitidaEnCurso sin iniciar otra, de modo que varios eventos simultáneos no duplican operaciones.
      */
     suspend fun sincronizar(reintentarErrores: Boolean = false): ResultadoSincronizacion
+
+    /**
+     * Se llama al cerrar sesión: borra de este dispositivo las copias ya sincronizadas de la cuenta
+     * (están en la nube) y conserva lo pendiente para no perder cambios. Otra cuenta nunca ve esos datos.
+     */
+    suspend fun alCerrarSesion(uid: String)
+
+    /** Prueba de seguridad: intenta leer datos de otra cuenta; el servicio debe rechazarlo. */
+    suspend fun probarAccesoAjeno(uidAjeno: String): ResultadoPruebaAcceso
+}
+
+/** Resultado de intentar acceder a los datos de otra cuenta. */
+sealed interface ResultadoPruebaAcceso {
+    /** El servicio rechazó el acceso: es lo esperado (las reglas de seguridad funcionan). */
+    data class Denegado(val codigo: Int) : ResultadoPruebaAcceso
+
+    /** El servicio PERMITIÓ el acceso: las reglas están mal configuradas. */
+    data class Permitido(val registrosVisibles: Int) : ResultadoPruebaAcceso
+
+    /** No se pudo concluir (sin conexión, timeout, etc.). */
+    data class NoConcluyente(val motivo: MotivoFallo) : ResultadoPruebaAcceso
 }
 
 /** Mecanismo de simulación para comprobar los estados de la pantalla de listado. */
@@ -47,7 +68,13 @@ interface ControlSimulacion {
 }
 
 enum class MotivoFallo {
-    SIN_CONEXION, TIMEOUT, ERROR_SERVIDOR, SOLICITUD_INVALIDA, RESPUESTA_INVALIDA
+    SIN_CONEXION, TIMEOUT, ERROR_SERVIDOR, SOLICITUD_INVALIDA, RESPUESTA_INVALIDA,
+
+    /** No hay sesión activa o el servicio no reconoce la sesión (401). */
+    SIN_SESION,
+
+    /** Las reglas de seguridad del servicio rechazaron la operación (403). */
+    ACCESO_DENEGADO
 }
 
 sealed interface ResultadoSincronizacion {

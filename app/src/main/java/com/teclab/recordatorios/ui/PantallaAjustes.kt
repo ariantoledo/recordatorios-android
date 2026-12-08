@@ -57,6 +57,8 @@ fun PantallaAjustes(
     onFiltroPrioridadChange: (FiltroPrioridad) -> Unit,
     onSincronizar: () -> Unit,
     onModoRedChange: (ModoServidor) -> Unit,
+    onCerrarSesion: () -> Unit,
+    onProbarAccesoAjeno: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Scaffold(
@@ -92,6 +94,21 @@ fun PantallaAjustes(
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 val prefs = uiState.preferencias
+
+                Seccion("Cuenta") {
+                    Text(
+                        text = uiState.email ?: "Sin sesión",
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    Text(
+                        text = "Tus recordatorios están asociados a esta cuenta y solo vos podés verlos.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(onClick = onCerrarSesion, enabled = !uiState.cerrandoSesion) {
+                        Text(if (uiState.cerrandoSesion) "Cerrando sesión…" else "Cerrar sesión")
+                    }
+                }
 
                 Seccion("Apariencia") {
                     GrupoOpciones(
@@ -149,8 +166,32 @@ fun PantallaAjustes(
                     }
                 }
 
+                if (uiState.herramientasPrueba) {
+                    Seccion("Seguridad (pruebas)") {
+                        Text(
+                            text = "Intenta leer los datos de otra cuenta. El servicio debe rechazarlo.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "UID de esta cuenta: ${uiState.uid ?: "-"}",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Button(onClick = onProbarAccesoAjeno, enabled = !uiState.probandoAcceso) {
+                            Text(if (uiState.probandoAcceso) "Probando…" else "Probar acceso a otra cuenta")
+                        }
+                        uiState.resultadoPruebaAcceso?.let {
+                            Text(text = it, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+
+                Seccion("Acerca de") {
+                    Text(text = "Versión ${uiState.versionName}", style = MaterialTheme.typography.bodyMedium)
+                }
+
                 if (uiState.servidorSimulado) {
-                    Seccion("Servidor simulado (pruebas)") {
+                    Seccion("Fallos simulados del servicio (pruebas)") {
                         Text(
                             text = "Elegí qué respuesta da el servicio para comprobar cada situación.",
                             style = MaterialTheme.typography.bodyMedium,
@@ -163,8 +204,7 @@ fun PantallaAjustes(
                             onSeleccion = onModoRedChange
                         )
                         Text(
-                            text = "Peticiones recibidas: ${uiState.peticiones} · " +
-                                "Operaciones repetidas detectadas: ${uiState.duplicadosEvitados}",
+                            text = "Peticiones enviadas al servicio: ${uiState.peticiones}",
                             style = MaterialTheme.typography.bodyMedium
                         )
                     }
@@ -227,7 +267,9 @@ private fun VistaPreviaAjustes() {
             onOrdenChange = {},
             onFiltroPrioridadChange = {},
             onSincronizar = {},
-            onModoRedChange = {}
+            onModoRedChange = {},
+            onCerrarSesion = {},
+            onProbarAccesoAjeno = {}
         )
     }
 }

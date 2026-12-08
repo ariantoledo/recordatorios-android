@@ -33,7 +33,10 @@ object EstadoDb {
  * - id: identificador local estable (clave primaria autogenerada).
  * - clientId: UUID único generado en el dispositivo; el servicio lo usa para no duplicar
  *   una operación que se envía más de una vez (idempotencia).
- * - remoteId: identificador asignado por el servicio (null mientras no se confirmó).
+ * - ownerUid: uid de la cuenta (Firebase Authentication) dueña del registro. Toda consulta filtra
+ *   por este valor, de modo que una cuenta nunca ve los registros de otra en el mismo dispositivo.
+ * - remoteId: columna heredada de la versión 3 (ya no se usa: en Firestore el documento se identifica
+ *   con el clientId). Se conserva para no reconstruir la tabla en la migración.
  * - actualizadoEn: marca de tiempo local; sirve de "versión" para saber si el registro cambió
  *   mientras se estaba sincronizando.
  */
@@ -44,6 +47,7 @@ object EstadoDb {
 data class RecordatorioEntity(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,
     @ColumnInfo(name = "client_id") val clientId: String,
+    @ColumnInfo(name = "owner_uid", defaultValue = "''") val ownerUid: String = "",
     @ColumnInfo(name = "remote_id") val remoteId: Long? = null,
     val titulo: String,
     val descripcion: String? = null,

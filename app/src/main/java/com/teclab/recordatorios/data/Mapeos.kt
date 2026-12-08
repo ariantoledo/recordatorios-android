@@ -67,9 +67,11 @@ fun RecordatorioEntity.aDominio(): Recordatorio = Recordatorio(
 // ---------- Dominio -> entidad ----------
 
 /** Entidad nueva a partir de un recordatorio creado en la app: queda PENDING hasta confirmarse. */
-fun nuevaEntidad(recordatorio: Recordatorio, clientId: String, ahora: Long): RecordatorioEntity =
+fun nuevaEntidad(recordatorio: Recordatorio, uid: String, clientId: String, ahora: Long): RecordatorioEntity =
     recordatorio.volcarEn(
-        RecordatorioEntity(clientId = clientId, titulo = "", categoriaId = "", prioridad = 0, actualizadoEn = ahora),
+        RecordatorioEntity(
+            clientId = clientId, ownerUid = uid, titulo = "", categoriaId = "", prioridad = 0, actualizadoEn = ahora
+        ),
         ahora
     )
 
@@ -101,7 +103,6 @@ fun Recordatorio.volcarEn(base: RecordatorioEntity, ahora: Long): RecordatorioEn
 // ---------- Entidad <-> DTO ----------
 
 fun RecordatorioEntity.aDto(): RecordatorioDto = RecordatorioDto(
-    id = remoteId,
     clientId = clientId,
     titulo = titulo,
     descripcion = descripcion,
@@ -116,17 +117,19 @@ fun RecordatorioEntity.aDto(): RecordatorioDto = RecordatorioDto(
     actualizadoEn = actualizadoEn
 )
 
-/** Transforma lo recibido del servicio en una entidad SYNCED, reutilizando la fila local si existe. */
-fun RecordatorioDto.aEntidad(base: RecordatorioEntity?): RecordatorioEntity {
+/**
+ * Transforma lo recibido del servicio en una entidad SYNCED de la cuenta [uid], reutilizando la fila
+ * local si existe.
+ */
+fun RecordatorioDto.aEntidad(uid: String, base: RecordatorioEntity?): RecordatorioEntity {
     val estadoLocal = when (estado) {
         EstadoDb.COMPLETADO, EstadoDb.POSTERGADO -> estado
         else -> EstadoDb.PENDIENTE
     }
     val destino = base ?: RecordatorioEntity(
-        clientId = clientId, titulo = "", categoriaId = "", prioridad = 0, actualizadoEn = actualizadoEn
+        clientId = clientId, ownerUid = uid, titulo = "", categoriaId = "", prioridad = 0, actualizadoEn = actualizadoEn
     )
     return destino.copy(
-        remoteId = id,
         titulo = titulo,
         descripcion = descripcion,
         categoriaId = categoria,

@@ -1,0 +1,44 @@
+rules_version = '2';
+
+// Autorización: cada persona autenticada solo puede leer y escribir SUS recordatorios.
+// users/{uid}/reminders/{reminderId}      -> producción (flavor prod)
+// users_dev/{uid}/reminders/{reminderId}  -> pruebas    (flavor dev)
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function autenticado() {
+      return request.auth != null;
+    }
+
+    function esElDueno(uid) {
+      return autenticado() && request.auth.uid == uid;
+    }
+
+    // El documento debe tener los campos obligatorios con el tipo correcto,
+    // y el id del documento debe coincidir con el clientId (identidad estable).
+    function recordatorioValido(reminderId) {
+      let d = request.resource.data;
+      return d.clientId == reminderId
+        && d.titulo is string && d.titulo.size() > 0 && d.titulo.size() <= 200
+        && d.categoria is string
+        && d.prioridad in ['BAJA', 'MEDIA', 'ALTA']
+        && d.estado in ['PENDIENTE', 'COMPLETADO', 'POSTERGADO']
+        && d.actualizadoEn is number;
+    }
+
+    match /users/{uid}/reminders/{reminderId} {
+      allow read, delete: if esElDueno(uid);
+      allow create, update: if esElDueno(uid) && recordatorioValido(reminderId);
+    }
+
+    match /users_dev/{uid}/reminders/{reminderId} {
+      allow read, delete: if esElDueno(uid);
+      allow create, update: if esElDueno(uid) && recordatorioValido(reminderId);
+    }
+
+    // Todo lo demás está cerrado.
+    match /{documento=**} {
+      allow read, write: if false;
+    }
+  }
+}
