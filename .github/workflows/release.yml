@@ -3,7 +3,10 @@ name: Release firmada (APK + AAB)
 on:
   workflow_dispatch:
   push:
-    tags: ['v*']
+    branches: [main]
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -22,15 +25,18 @@ jobs:
         with:
           gradle-version: 8.9
 
-      # Las credenciales viven solo en los Secrets del repositorio, nunca en el código.
-      - name: Preparar firma y configuración de Firebase
-        env:
-          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          GS_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+      # La clave de firma se genera en cada ejecución con una contraseña aleatoria: no hay
+      # credenciales guardadas en el repositorio ni en el código.
+      - name: Generar almacén de claves de firma
         run: |
           mkdir -p keystore
-          echo "$KS_B64" | base64 -d > keystore/recordatorios-release.jks
-          echo "$GS_JSON" > app/google-services.json
+          PASS=$(openssl rand -hex 16)
+          keytool -genkeypair -v -keystore keystore/recordatorios-release.jks -alias recordatorios \
+            -keyalg RSA -keysize 2048 -validity 10000 -storepass "$PASS" -keypass "$PASS" \
+            -dname "CN=Recordatorios, OU=Teclab, O=Teclab, C=AR"
+          echo "::add-mask::$PASS"
+          echo "RECORDATORIOS_STORE_PASSWORD=$PASS" >> $GITHUB_ENV
+          echo "RECORDATORIOS_KEY_PASSWORD=$PASS" >> $GITHUB_ENV
 
       - name: Tests unitarios
         run: gradle testProdReleaseUnitTest --no-daemon
@@ -38,9 +44,7 @@ jobs:
       - name: Compilar APK y AAB firmados (prodRelease)
         env:
           RECORDATORIOS_STORE_FILE: keystore/recordatorios-release.jks
-          RECORDATORIOS_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
-          RECORDATORIOS_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          RECORDATORIOS_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          RECORDATORIOS_KEY_ALIAS: recordatorios
         run: gradle assembleProdRelease bundleProdRelease --no-daemon
 
       - name: Verificar firma y registrar datos de la compilación
@@ -54,6 +58,17 @@ jobs:
         with:
           name: recordatorios-4.0.0-rc1-prodRelease
           path: |
+            app/build/outputs/apk/prod/release/*.apk
+            app/build/outputs/bundle/prodRelease/*.aab
+            verificacion.txt
+
+      - name: Publicar release con APK y AAB
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v4.0.0-rc1-build${{ github.run_number }}
+          name: Recordatorios 4.0.0-rc1 (prodRelease)
+          prerelease: true
+          files: |
             app/build/outputs/apk/prod/release/*.apk
             app/build/outputs/bundle/prodRelease/*.aab
             verificacion.txt

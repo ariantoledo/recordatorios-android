@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "1018893029810",
+    "project_id": "recordatorios-teclab-f3ada",
+    "storage_bucket": "recordatorios-teclab-f3ada.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1018893029810:android:e30f4817b75734f95794ab",
+        "android_client_info": {
+          "package_name": "com.teclab.recordatorios"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyABzQWOX0g9YtDsWJNS4SURveG3Z6Z3Stw"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1018893029810:android:c60de4a8c675e7fa5794ab",
+        "android_client_info": {
+          "package_name": "com.teclab.recordatorios.dev"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyABzQWOX0g9YtDsWJNS4SURveG3Z6Z3Stw"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

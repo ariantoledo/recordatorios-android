@@ -14,5 +14,3 @@ keystore.properties
 *.jks
 *.keystore
 
-# Configuración de Firebase: en CI se genera desde un Secret
-app/google-services.json
